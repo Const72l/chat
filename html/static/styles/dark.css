@@ -19,9 +19,28 @@ body,
 }
 
 #send,
+#attach_btn,
 .chat-form .form-control,
 #emic{
 	border-color: #7f3f98;
+}
+
+#attach_btn {
+	background: none;
+}
+
+#attach_btn:hover {
+	background: #2f2a2a;
+}
+
+.attachment .file-link {
+	background: #1f1b1b;
+	border-color: #7f3f98;
+	color: white !important;
+}
+
+.attachment .file-link:hover {
+	background: #2f2a2a;
 }
 
 #emic {
