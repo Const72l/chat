@@ -1,6 +1,9 @@
 var Chat = {
 	socket: null,
 
+	// Keep in sync with MAX_UPLOAD_SIZE_MB on the server (default 10MB).
+	max_upload_size: 10 * 1024 * 1024,
+
 	loading: document.getElementById("loading"),
 	chat_box: document.getElementById("chat-box"),
 	msgs_list: document.getElementById("msgs"),
@@ -8,6 +11,8 @@ var Chat = {
 	users: document.getElementById("users"),
 	textarea: document.getElementById("form_input"),
 	send_btn: document.getElementById("send"),
+	attach_btn: document.getElementById("attach_btn"),
+	file_input: document.getElementById("file_input"),
 
 	is_focused: false,
 	is_online: false,
@@ -74,7 +79,7 @@ var Chat = {
 		},
 
 		// Create new notification
-		create: function(from, message){
+		create: function(from, text, hasAttachment){
 			// If is focused, no notification
 			if(Chat.is_focused || !Chat.notif.enabled){
 				return;
@@ -113,13 +118,16 @@ var Chat = {
 
 			// Strip tags
 			from = from.replace(/(<([^>]+)>)/ig, "");
-			message = message.text?.replace(/(<([^>]+)>)/ig, "");
+			var body = (text || '').replace(/(<([^>]+)>)/ig, "");
+			if(!body && hasAttachment){
+				body = "Sent an attachment";
+			}
 
 			// Create new notification
 			Chat.notif.active = new Notification(from, {
 				icon: 'static/images/favicon-blue.png',
 				//timeout: 10,
-				body: message,
+				body: body,
 			});
 
 			// On click, focus this window
@@ -143,10 +151,23 @@ var Chat = {
 		}
 	},
 
-	send_msg: function(text){
-		Chat.socket.emit("send-msg", {
-			m: text
-		});
+	// payload: { text: "..." } and/or { attachment: {url, name, type, size} }
+	send_msg: function(payload){
+		var data = {};
+
+		if(payload.text){
+			data.m = payload.text;
+		}
+
+		if(payload.attachment){
+			data.attachment = payload.attachment;
+		}
+
+		if(!data.m && !data.attachment){
+			return;
+		}
+
+		Chat.socket.emit("send-msg", data);
 	},
 
 	send_event: function(){
@@ -160,6 +181,40 @@ var Chat = {
 		Chat.textarea.value = '';
 		Chat.typing.update();
 		Chat.textarea.focus();
+	},
+
+	// Upload a File object to the server, then send it as a chat message.
+	upload_and_send: function(file){
+		if(file.size > Chat.max_upload_size){
+			alert("Max size of file is " + (Chat.max_upload_size / 1048576) + "MB");
+			return;
+		}
+
+		var formData = new FormData();
+		formData.append('file', file);
+
+		fetch('upload', {
+			method: 'POST',
+			body: formData
+		}).then(function(res){
+			return res.json().then(function(data){
+				if(!res.ok){
+					throw new Error(data.error || 'Upload failed.');
+				}
+				return data;
+			});
+		}).then(function(data){
+			Chat.send_msg({
+				attachment: {
+					url: data.url,
+					name: data.name,
+					type: data.type,
+					size: data.size
+				}
+			});
+		}).catch(function(err){
+			alert(err.message);
+		});
 	},
 
 	typing: {
@@ -223,7 +278,7 @@ var Chat = {
 		const fromSelf = sessionStorage.nick == r.f;
 
 		// Notify user
-		Chat.notif.create(r.f, r.m);
+		Chat.notif.create(r.f, r.m, !!r.attachment);
 
 		var li = document.createElement('div');
 		li.id = r.id;
@@ -245,7 +300,14 @@ var Chat = {
 
 		var body = document.createElement('span');
 		body.className = 'body' + (fromSelf ? ' out' : ' in');
-		Chat.append_msg(body, r.m);
+
+		if(r.m){
+			Chat.append_text(body, r.m);
+		}
+
+		if(r.attachment){
+			Chat.append_attachment(body, r.attachment);
+		}
 
 		msg.appendChild(body);
 
@@ -264,76 +326,82 @@ var Chat = {
 		Chat.scroll();
 	},
 
-	append_msg: function(el, msg){
-		if(!msg) return;
+	// Renders plain chat text: escapes HTML, linkifies URLs, expands emoji.
+	append_text: function(el, text){
+		if(!text) return;
 
-		// If is object
-		if(typeof msg.text !== 'undefined'){
-			// Escape HTML
-			el.innerText = msg.text;
-			var text = el.innerHTML;
+		// Escape HTML
+		el.innerText = text;
+		var html = el.innerHTML;
 
-			// Parse urls
-			text = text.replace(/(https?:\/\/[^\s]+)/g, function(url, a, b){
-				var link = document.createElement('a');
-				link.target = "_blank";
+		// Parse urls
+		html = html.replace(/(https?:\/\/[^\s]+)/g, function(url){
+			var link = document.createElement('a');
+			link.target = "_blank";
 
-				// Un-escape
-				link.innerHTML = url;
-				url = link.innerText;
-				link.href = url;
+			// Un-escape
+			link.innerHTML = url;
+			url = link.innerText;
+			link.href = url;
 
-				// If link is image
-				if(url.match(/.(png|jpe?g|gifv?)([?#].*)?$/g)){
-					var img = document.createElement('img');
-					img.style = 'max-width:100%;';
-					img.src = url;
-
-					link.innerText = "";
-					link.appendChild(img);
-				}
-
-				return link.outerHTML;
-			});
-
-			if(typeof Emic !== 'undefined'){
-				text = Emic.replace(text);
-			}
-
-			el.innerHTML = text;
-		}
-
-		if(typeof msg.type !== 'undefined'){
-			// Image
-			if(msg.type.match(/image.*/)){
+			// If link is image
+			if(url.match(/\.(png|jpe?g|gifv?)([?#].*)?$/gi)){
 				var img = document.createElement('img');
 				img.style = 'max-width:100%;';
-				img.src = msg.url;
-				el.appendChild(img);
-				return;
+				img.src = url;
+
+				link.innerText = "";
+				link.appendChild(img);
 			}
 
-			// Audio / Video
-			if(m = msg.type.match(/(audio|video).*/)){
-				var audio = document.createElement(m[1]);
-				audio.controls = 'controls';
+			return link.outerHTML;
+		});
 
-				var source = document.createElement("source");
-				source.src = msg.url;
-				source.type = msg.type;
-				audio.appendChild(source);
-
-				el.appendChild(audio);
-				return;
-			}
-
-			// Default
-			var link = document.createElement('a');
-			link.href = msg.url;
-			link.download = msg.name;
-			link.innerText = msg.name;
-			el.appendChild(link);
+		if(typeof Emic !== 'undefined'){
+			html = Emic.replace(html);
 		}
+
+		el.innerHTML = html;
+	},
+
+	// Renders an uploaded attachment: { url, name, type, size }
+	append_attachment: function(el, attachment){
+		if(!attachment || !attachment.url) return;
+
+		var wrapper = document.createElement('div');
+		wrapper.className = 'attachment';
+
+		var type = attachment.type || '';
+
+		if(type.match(/^image\//)){
+			var img = document.createElement('img');
+			img.style = 'max-width:100%;';
+			img.src = attachment.url;
+			wrapper.appendChild(img);
+		} else if(type.match(/^(audio|video)\//)){
+			var tag = type.match(/^video\//) ? 'video' : 'audio';
+			var media = document.createElement(tag);
+			media.controls = 'controls';
+			if(tag === 'video'){
+				media.style = 'max-width:100%;';
+			}
+
+			var source = document.createElement('source');
+			source.src = attachment.url;
+			source.type = type;
+			media.appendChild(source);
+
+			wrapper.appendChild(media);
+		} else {
+			var link = document.createElement('a');
+			link.href = attachment.url;
+			link.download = attachment.name || '';
+			link.className = 'file-link';
+			link.innerText = attachment.name || 'Download file';
+			wrapper.appendChild(link);
+		}
+
+		el.appendChild(wrapper);
 	},
 
 	force_login: function(fail){
@@ -489,6 +557,21 @@ var Chat = {
 		// Check if is user typing
 		Chat.textarea.onkeyup = Chat.typing.update;
 
+		// Attachment picker button
+		if(Chat.attach_btn && Chat.file_input){
+			Chat.attach_btn.onclick = function(){
+				Chat.file_input.click();
+			};
+
+			Chat.file_input.onchange = function(){
+				var files = Chat.file_input.files;
+				for(var i = 0;i < files.length;i++){
+					Chat.upload_and_send(files[i]);
+				}
+				Chat.file_input.value = '';
+			};
+		}
+
 		// On socket events
 		Chat.socket.on("connect", Chat.connect);
 		Chat.socket.on("disconnect", Chat.disconnect);
@@ -512,32 +595,14 @@ var Chat = {
 			e.dataTransfer.dropEffect = 'copy';
 		});
 
-		// Get file data on drop
+		// Upload dropped files and send them as attachments
 		dropZone.addEventListener('drop', function(e){
 			e.stopPropagation();
 			e.preventDefault();
 
 			var files = e.dataTransfer.files; // Array of all files
 			for(var i = 0;i < files.length;i++){
-				var file = files[i];
-
-				// Max 10 MB
-				if(file.size > 10485760){
-					alert("Max size of file is 10MB");
-					return;
-				}
-
-				var reader = new FileReader();
-				reader.onload = (function(file){
-					return function(e){
-						Chat.send_msg({
-							type: file.type,
-							name: file.name,
-							url: e.target.result
-						});
-					};
-				})(file);
-				reader.readAsDataURL(file);
+				Chat.upload_and_send(files[i]);
 			}
 		});
 
